@@ -42,6 +42,10 @@ CURRENCY_PATTERNS: dict[str, list[str]] = {
     "NZD": [
         r"\bnzd\b", r"\bkiwi\b", r"\brbnz\b", r"\bnew zealand\b", r"\bnew zealand dollar\b",
     ],
+    "IDR": [
+        r"\bidr\b", r"\brupiah\b", r"\bindonesian rupiah\b", r"\bbank indonesia\b",
+        r"\bbi rate\b", r"\bkurs rupiah\b", r"\busd/idr\b", r"\busdidr\b",
+    ],
 }
 
 # Leksikon sentimen finansial & forex yang komprehensif (termasuk bentuk plural/verb news headlines)
@@ -69,7 +73,7 @@ BULLISH_WORDS: dict[str, float] = {
     "boost": 0.35, "boosts": 0.35, "boosted": 0.35, "lifts": 0.35, "lift": 0.3,
     "support": 0.25, "supported": 0.3, "supports": 0.3,
     "demand": 0.3, "buying": 0.3, "revive": 0.3, "revives": 0.3,
-    "menguat": 0.45, "naik": 0.35, "positif": 0.35,
+    "menguat": 0.45, "naik": 0.35, "positif": 0.35, "perkasa": 0.45, "menguatnya": 0.4, "rebound": 0.4,
 }
 
 BEARISH_WORDS: dict[str, float] = {
@@ -98,7 +102,8 @@ BEARISH_WORDS: dict[str, float] = {
     "loss": -0.35, "losses": -0.4, "loses": -0.4,
     "risk": -0.2, "risks": -0.2, "fears": -0.4, "concerns": -0.35, "worries": -0.35,
     "headwinds": -0.35, "drag": -0.3, "cuts": -0.25,
-    "melemah": -0.45, "turun": -0.35, "tertekan": -0.4,
+    "melemah": -0.45, "turun": -0.35, "tertekan": -0.4, "anjlok": -0.55, "ambruk": -0.55,
+    "merosot": -0.45, "koreksi": -0.3, "pelemahan": -0.4, "lesu": -0.35, "terkoreksi": -0.35,
 }
 
 CATALYST_KEYWORDS: list[str] = [
@@ -113,9 +118,9 @@ def detect_currencies(text: str) -> list[str]:
     lowered = text.lower()
     detected: list[str] = []
 
-    # 1. Deteksi pasangan forex langsung seperti EUR/USD, XAU/USD, USD/JPY, GBP/USD, AUD/JPY, NZD/USD
+    # 1. Deteksi pasangan forex langsung seperti EUR/USD, XAU/USD, USD/JPY, GBP/USD, USD/IDR
     pair_matches = re.findall(
-        r"\b(eur|usd|gbp|jpy|xau|aud|cad|chf|nzd)[/\s-](eur|usd|gbp|jpy|xau|aud|cad|chf|nzd)\b",
+        r"\b(eur|usd|gbp|jpy|xau|aud|cad|chf|nzd|idr)[/\s-](eur|usd|gbp|jpy|xau|aud|cad|chf|nzd|idr)\b",
         lowered,
     )
     for base, quote in pair_matches:
@@ -123,9 +128,9 @@ def detect_currencies(text: str) -> list[str]:
             if code not in detected:
                 detected.append(code)
 
-    # Juga deteksi format tanpa slash seperti EURUSD, XAUUSD, USDJPY
+    # Juga deteksi format tanpa slash seperti EURUSD, XAUUSD, USDJPY, USDIDR
     compact_pairs = re.findall(
-        r"\b(eurusd|usdjpy|gbpusd|xauusd|audusd|usdcad|usdchf|nzdusd|eurgbp|eurjpy|gbpjpy|audjpy)\b",
+        r"\b(eurusd|usdjpy|gbpusd|xauusd|audusd|usdcad|usdchf|nzdusd|usdidr|eurgbp|eurjpy|gbpjpy|audjpy)\b",
         lowered,
     )
     for pair in compact_pairs:

@@ -37,6 +37,10 @@ class Settings(BaseSettings):
             "name": "Google News Macro & Gold",
             "url": "https://news.google.com/rss/search?q=(%22US+Dollar%22+OR+%22Gold+price%22+OR+CPI+inflation+OR+Nonfarm+Payrolls+OR+interest+rate)+when:2d&hl=en-US&gl=US&ceid=US:en",
         },
+        {
+            "name": "Google News IDR & Rupiah",
+            "url": "https://news.google.com/rss/search?q=(%22USD/IDR%22+OR+%22Indonesian+rupiah%22+OR+%22kurs+rupiah%22+OR+%22nilai+tukar+rupiah%22+OR+%22Bank+Indonesia%22+rupiah)+when:3d&hl=id&gl=ID&ceid=ID:id",
+        },
         {"name": "MarketWatch Economy", "url": "https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines"},
     ]
 

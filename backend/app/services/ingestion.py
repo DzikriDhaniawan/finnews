@@ -27,13 +27,17 @@ LAST_SYNC_STATE: dict[str, Any] = {
 
 # Kata kunci relevansi agar berita dari feed umum tetap 100% fokus pada forex, makro & pasar keuangan
 FINANCE_RELEVANCE_TERMS = {
-    "forex", "fx", "usd", "eur", "gbp", "jpy", "xau", "aud", "cad", "chf", "dxy",
-    "dollar", "euro", "pound", "sterling", "yen", "gold", "bullion", "franc", "aussie", "loonie",
+    "forex", "fx", "usd", "eur", "gbp", "jpy", "xau", "aud", "cad", "chf", "nzd", "idr", "dxy",
+    "dollar", "dolar", "euro", "pound", "sterling", "yen", "gold", "emas", "bullion", "franc",
+    "aussie", "loonie", "rupiah", "kurs", "valas", "bank indonesia", "bi rate",
     "fed", "fomc", "powell", "ecb", "lagarde", "boe", "bailey", "boj", "ueda", "rba", "boc", "snb",
-    "central bank", "interest rate", "rate cut", "rate hike", "hawkish", "dovish", "monetary policy",
-    "inflation", "cpi", "pce", "ppi", "nfp", "payroll", "unemployment", "jobs", "labor", "gdp", "pmi",
-    "treasury", "bond", "yield", "recession", "tariff", "trade", "oil", "crude", "wti", "currency",
-    "safe-haven", "safe haven", "intervention", "economy", "economic", "markets", "retail sales",
+    "central bank", "bank sentral", "interest rate", "suku bunga", "rate cut", "rate hike",
+    "hawkish", "dovish", "monetary policy", "kebijakan moneter",
+    "inflation", "inflasi", "cpi", "pce", "ppi", "nfp", "payroll", "unemployment", "jobs", "labor", "gdp", "pmi",
+    "treasury", "bond", "obligasi", "yield", "recession", "resesi", "tariff", "tarif", "trade",
+    "oil", "crude", "wti", "currency", "mata uang",
+    "safe-haven", "safe haven", "intervention", "intervensi", "economy", "economic", "ekonomi",
+    "markets", "pasar", "retail sales",
 }
 
 TITLE_STOPWORDS = {

@@ -16,6 +16,8 @@ CROSS_LINGUAL_EXPANSION: dict[str, list[str]] = {
     "franc": ["chf", "swiss", "snb"],
     "aussie": ["aud", "rba", "australia"],
     "loonie": ["cad", "boc", "canada", "oil"],
+    "rupiah": ["idr", "rupiah", "bank indonesia", "kurs"],
+    "idr": ["idr", "rupiah", "bank indonesia"],
     "suku": ["rate", "interest", "fed", "ecb", "boj", "boe"],
     "bunga": ["rate", "interest", "cut", "hike", "hawkish", "dovish"],
     "inflasi": ["inflation", "cpi", "pce"],
@@ -52,12 +54,14 @@ COMPARE_HINTS = [
 CAUSE_HINTS = [
     "kenapa", "mengapa", "penyebab", "alasan", "faktor", "pemicu", "gara-gara",
     "apa yang menyebabkan", "kok bisa", "why", "cause", "driver",
+    "dampak", "pengaruh", "efek", "imbas", "akibat",
 ]
 
 CALENDAR_HINTS = [
     "kalender", "calendar", "jadwal", "schedule", "event", "acara", "rilis",
     "nfp", "cpi", "gdp", "fomc", "high impact", "berdampak tinggi", "minggu ini",
-    "besok", "forecast", "previous", "agenda",
+    "besok", "forecast", "previous", "agenda", "kapan", "jam berapa", "berapa forecast",
+    "keputusan suku bunga", "bank rate", "policy rate", "refinancing rate",
 ]
 
 SENTIMENT_HINTS = [
@@ -149,27 +153,41 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
             if c not in explicit_currencies:
                 explicit_currencies.append(c)
 
+    # Bersihkan frasa "dolar kanada / dolar australia / dolar selandia baru" sebelum deteksi alias USD
+    q_low_for_usd = re.sub(
+        r"\b(dolar|dollar)\s+(kanada|canada|australia|selandia baru|new zealand|singapura|hong kong)\b",
+        "",
+        q_low,
+    )
+    q_low_for_usd = re.sub(
+        r"\b(australian|canadian|new zealand|singapore|hong kong)\s+(dollar|dolar)\b",
+        "",
+        q_low_for_usd,
+    )
+
     currency_aliases: dict[str, list[str]] = {
-        "USD": ["usd", "dolar", "dollar", "greenback", "dxy", "fed", "fomc", "powell", "nfp", "amerika"],
+        "USD": ["usd", "dolar as", "us dollar", "dolar", "dollar", "greenback", "dxy", "fed", "fomc", "powell", "nfp", "amerika"],
         "EUR": ["eur", "euro", "ecb", "lagarde", "eropa", "eurozone", "jerman"],
         "GBP": ["gbp", "pound", "poundsterling", "sterling", "boe", "inggris", "uk"],
         "JPY": ["jpy", "yen", "boj", "ueda", "jepang", "japan"],
         "XAU": ["xau", "emas", "gold", "bullion", "logam mulia"],
-        "AUD": ["aud", "aussie", "rba", "australia"],
-        "CAD": ["cad", "loonie", "boc", "kanada", "canada", "minyak"],
+        "AUD": ["aud", "aussie", "rba", "australia", "dolar australia"],
+        "CAD": ["cad", "loonie", "boc", "kanada", "canada", "dolar kanada", "minyak"],
         "CHF": ["chf", "franc", "snb", "swiss"],
-        "NZD": ["nzd", "kiwi", "rbnz", "selandia baru", "new zealand"],
+        "NZD": ["nzd", "kiwi", "rbnz", "selandia baru", "new zealand", "dolar selandia baru"],
+        "IDR": ["idr", "rupiah", "bank indonesia", "bi rate", "kurs rupiah"],
     }
 
     for code, aliases in currency_aliases.items():
         if code in explicit_currencies:
             continue
+        target_text = q_low_for_usd if code == "USD" else q_low
         for alias in aliases:
             if " " in alias:
-                if alias in q_low:
+                if alias in target_text:
                     explicit_currencies.append(code)
                     break
-            elif re.search(rf"\b{re.escape(alias)}\b", q_low):
+            elif re.search(rf"\b{re.escape(alias)}\b", target_text):
                 explicit_currencies.append(code)
                 break
 
@@ -365,7 +383,7 @@ def _score_article_relevance(
     else:
         score += usd_hit * 3.5
 
-    score += term_hits * 1.5
+    score += term_hits * 2.4
     if fts_rank is not None:
         score += max(0.0, 4.0 - abs(fts_rank) * 0.2)
 
@@ -416,6 +434,8 @@ def retrieve_rag_context(
 
     matched_news: list[dict[str, Any]] = []
     matched_events: list[dict[str, Any]] = []
+    direct_currency_match_count = 0
+    using_usd_proxy_only = False
 
     with db_cursor() as cur:
         # 1. Retrieve berita (FTS5 + re-ranking berbasis kecocokan mata uang & istilah)
@@ -484,28 +504,46 @@ def retrieve_rag_context(
                 if explicit_currencies:
                     non_usd_targets = [c for c in explicit_currencies if c != "USD"]
                     if non_usd_targets and len(non_usd_targets) == 1:
-                        # Prioritaskan artikel yang membahas aset fokus (misal XAU) + maksimal 1 artikel USD murni sebagai konteks pendukung
+                        # STRICT SCOPING: Hanya ambil berita mata uang fokus (misal IDR, GBP, JPY, XAU).
+                        # Jangan pernah bocor ke berita mata uang lain (seperti AUD/GBP saat tanya IDR)!
                         focus_code = non_usd_targets[0]
                         primary_pool = [r for r in scored if focus_code in r["currencies"]]
+                        primary_pool.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
+                        direct_currency_match_count = len(primary_pool)
+
+                        # Untuk XAU & IDR, boleh sertakan konteks USD murni (1 artikel jika ada berita utama,
+                        # atau 2 artikel sebagai proxy eksternal jika berita utama sedang kosong)
                         usd_support = [
                             r for r in scored
                             if focus_code not in r["currencies"]
-                            and r["currencies"] == ["USD"]
+                            and "USD" in r["currencies"]
+                            and len(r["currencies"]) <= 2
                         ]
-                        primary_pool.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
                         usd_support.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
-                        pool = primary_pool + usd_support[:1] if primary_pool else scored
+
+                        if primary_pool:
+                            if focus_code in ("XAU", "IDR") and len(primary_pool) < top_k_news:
+                                pool = primary_pool[: top_k_news - 1] + usd_support[:1]
+                            else:
+                                pool = primary_pool
+                        elif focus_code in ("XAU", "IDR") and usd_support:
+                            using_usd_proxy_only = True
+                            pool = usd_support[:2]
+                        else:
+                            pool = []
                     else:
                         curr_only = [
                             r for r in scored
                             if any(c in r["currencies"] for c in explicit_currencies)
                         ]
-                        pool = curr_only if curr_only else scored
-                        pool.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
+                        curr_only.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
+                        direct_currency_match_count = len(curr_only)
+                        pool = curr_only
                 else:
                     matched_only = [r for r in scored if r["relevance_score"] > 0]
                     pool = matched_only if matched_only else scored
                     pool.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
+                    direct_currency_match_count = len(pool)
 
                 matched_news = pool[:top_k_news]
 
@@ -532,8 +570,8 @@ def retrieve_rag_context(
 
             if explicit_currencies:
                 cal_codes = list(explicit_currencies)
-                # Pergerakan Emas (XAU) sangat dipengaruhi rilis data makro USD
-                if "XAU" in cal_codes and "USD" not in cal_codes:
+                # Pergerakan Emas (XAU) & Rupiah (IDR) sangat dipengaruhi rilis data makro USD
+                if any(c in cal_codes for c in ("XAU", "IDR")) and "USD" not in cal_codes:
                     cal_codes.append("USD")
                 placeholders = ",".join("?" for _ in cal_codes)
                 sql += f" AND country IN ({placeholders})"
@@ -552,15 +590,32 @@ def retrieve_rag_context(
                     " ORDER BY CASE LOWER(impact) WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, "
                     "event_date ASC LIMIT ?"
                 )
-            params.append(top_k_events)
+            params.append(max(top_k_events, 20))
 
             cur.execute(sql, tuple(params))
-            matched_events = [
+            raw_cal = [
                 _enrich_event_temporal_status(dict(r), now_utc) for r in cur.fetchall()
             ]
 
-            # Fallback jika mata uang tertentu tidak punya agenda upcoming, ambil agenda upcoming global
-            if not matched_events and q_info["wants_calendar"] and not wants_past:
+            # Jika user menanyakan event kalender spesifik (misal "Core Retail Sales" atau "suku bunga BoE"),
+            # urutkan event yang judulnya paling cocok dengan kata kunci pertanyaan di paling atas!
+            if raw_cal and search_terms:
+                def _ev_match_score(ev: dict[str, Any]) -> tuple[int, int, str]:
+                    ev_t = ev["title"].lower()
+                    hits = sum(1 for t in search_terms if len(t) >= 3 and t in ev_t)
+                    # Cocokkan pertanyaan "suku bunga" dengan event rate bank sentral
+                    if any(k in query.lower() for k in ("suku bunga", "bank rate", "policy rate", "refinancing")):
+                        if any(k in ev_t for k in ("bank rate", "policy rate", "refinancing rate", "interest rate", "monetary policy")):
+                            hits += 5
+                    imp_rank = 1 if (ev.get("impact") or "").lower() == "high" else 2 if (ev.get("impact") or "").lower() == "medium" else 3
+                    return (-hits, imp_rank, ev["event_date"])
+
+                raw_cal.sort(key=_ev_match_score)
+
+            matched_events = raw_cal[:top_k_events]
+
+            # Fallback agenda global HANYA jika user tidak menyebut mata uang spesifik
+            if not matched_events and not explicit_currencies and q_info["wants_calendar"] and not wants_past:
                 cur.execute(
                     """
                     SELECT id, title, country, event_date, impact, forecast, previous, actual, notes
@@ -652,6 +707,8 @@ def retrieve_rag_context(
         "search_terms": search_terms,
         "news_count": len(matched_news),
         "events_count": len(matched_events),
+        "direct_currency_match_count": direct_currency_match_count,
+        "using_usd_proxy_only": using_usd_proxy_only,
         "news_items": matched_news,
         "event_items": matched_events,
         "citations": citations,
