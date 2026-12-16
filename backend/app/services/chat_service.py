@@ -102,15 +102,24 @@ async def handle_chat_query(
     message: str,
     session_id: str | None = None,
     currency_filter: str | None = None,
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     now_iso = datetime.now(timezone.utc).isoformat()
     active_session_id = session_id or f"sess_{uuid.uuid4().hex[:12]}"
     session_title = (message.strip()[:56] + "...") if len(message.strip()) > 56 else message.strip()
 
-    # 1. Tahap Retrieval (Hybrid Pure RAG: Berita FTS5 + Re-ranking + Kalender Ekonomi SQL)
+    # Jika client tidak mengirim history (misal via Swagger lokal), ambil dari SQLite lokal
+    effective_history = history or (
+        get_session_messages(active_session_id)[-6:]
+        if (session_id and not settings.is_serverless)
+        else []
+    )
+
+    # 1. Tahap Retrieval (Multi-turn Context-Aware Hybrid Pure RAG)
     retrieval = retrieve_rag_context(
         query=message,
         currency_filter=currency_filter,
+        history=effective_history,
     )
 
     # 2. Tahap Sintesis Pure RAG (tanpa LLM eksternal — bahasa natural & kontekstual)
@@ -127,6 +136,10 @@ async def handle_chat_query(
         "complexity_level": complexity_level,
         "thinking_ms": thinking_ms,
         "detected_currencies": retrieval["detected_currencies"],
+        "explicit_currencies": retrieval.get("explicit_currencies", []),
+        "primary_event_title": retrieval.get("primary_event_title"),
+        "primary_event_country": retrieval.get("primary_event_country"),
+        "carried_context": retrieval.get("carried_context", {}),
         "search_terms": retrieval["search_terms"],
         "news_count": retrieval["news_count"],
         "events_count": retrieval["events_count"],

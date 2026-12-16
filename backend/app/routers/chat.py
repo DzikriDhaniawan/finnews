@@ -17,6 +17,7 @@ async def send_chat_message(payload: ChatRequest):
         message=payload.message,
         session_id=payload.session_id,
         currency_filter=payload.currency_filter,
+        history=[h.model_dump() for h in payload.history],
     )
 
 

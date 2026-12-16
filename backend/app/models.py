@@ -38,10 +38,17 @@ class CitationItem(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class ChatHistoryTurn(BaseModel):
+    role: str
+    content: str
+    rag_context: dict[str, Any] = Field(default_factory=dict)
+
+
 class ChatRequest(BaseModel):
     session_id: str | None = None
     message: str = Field(..., min_length=1, max_length=2000)
     currency_filter: str | None = None
+    history: list[ChatHistoryTurn] = Field(default_factory=list)
 
 
 class ChatMessageOut(BaseModel):

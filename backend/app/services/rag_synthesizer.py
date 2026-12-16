@@ -451,11 +451,73 @@ def _build_event_analysis_response(user_query: str, retrieval: dict[str, Any]) -
     prev_num = _parse_numeric_metric(prev_str)
     inverse = _is_inverse_indicator(title)
 
-    # 1. Pembuka langsung menjawab inti pertanyaan + penjelasan indikator
-    lines: list[str] = [
-        _explain_indicator_meaning(title, country),
-        "",
-    ]
+    carried = retrieval.get("carried_context") or {}
+    is_event_followup = carried.get("type") == "event"
+    impact_targets = carried.get("impact_target_currencies") or []
+    cross_targets = [c for c in impact_targets if c != country]
+
+    # 1. Pembuka: jika lanjutan dari turn sebelumnya, langsung sambung konteks (tidak mengulang definisi!)
+    lines: list[str] = []
+    if is_event_followup and cross_targets:
+        target_label = " dan ".join(_format_currency_label(c) for c in cross_targets[:2])
+        lines.append(
+            f"Melanjutkan pembahasan **{title} ({country})** sebelumnya (jadwal `{ev_date}`{rel}, forecast `{fcst_str or '-'}` vs sebelumnya `{prev_str or '-'}`), "
+            f"berikut analisis dampaknya terhadap **{target_label}**:"
+        )
+        lines.append("")
+        if country == "USD":
+            lines.append(
+                f"**Jalur Transmisi ke {target_label}:** Karena **{title}** merupakan rilis data Amerika Serikat, "
+                f"dampaknya ke **{target_label}** umumnya bekerja secara **berkebalikan (invers)** melalui pergerakan Dolar AS (USD) dan imbal hasil obligasi AS."
+            )
+            if fcst_num is not None and prev_num is not None:
+                is_usd_weak_cons = (fcst_num > prev_num) if inverse else (fcst_num < prev_num)
+                lines.append("")
+                if is_usd_weak_cons:
+                    lines.append(
+                        f"- **Konsensus Saat Ini (`{fcst_str}` vs `{prev_str}`):** Ekspektasi perlambatan data AS ini cenderung **membatasi penguatan USD**, sehingga secara teori **cukup suportif (positif) bagi {target_label}**."
+                    )
+                else:
+                    lines.append(
+                        f"- **Konsensus Saat Ini (`{fcst_str}` vs `{prev_str}`):** Ekspektasi data AS yang menguat berpotensi **menopang USD**, sehingga cenderung **memberi tekanan pada {target_label}**."
+                    )
+                lines.append(
+                    f"- **Jika Aktual Lebih Lemah dari `{fcst_str}`:** USD berpotensi tertekan → membuka peluang **penguatan / rebound bagi {target_label}**."
+                )
+                lines.append(
+                    f"- **Jika Aktual Lebih Kuat dari `{fcst_str}`:** USD berpotensi kembali menguat → berisiko **menekan {target_label}** dalam jangka pendek."
+                )
+        else:
+            lines.append(
+                f"Pergerakan **{target_label}** terhadap **{country}** akan mengikuti selisih angka aktual **{title}** dibandingkan konsensus `{fcst_str or '-'}`."
+            )
+
+        # Tambahkan berita live dari target aset jika ada
+        if news_items:
+            lines.append("")
+            lines.append(f"**Konteks Berita Terbaru Terkait {target_label} & {country}:**")
+            lines.extend(_build_news_story_paragraphs(news_items, search_terms, limit=2))
+
+        lines.append("")
+        lines.append(
+            f"**Ringkasan Dampak ke {target_label}:** Pantau reaksi awal USD sesaat setelah **{title}** rilis pada `{ev_date}` — kejutan data yang menyimpang jauh dari `{fcst_str or 'konsensus'}` akan menjadi pemicu arah utama bagi **{target_label}**."
+        )
+        return "\n".join(lines)
+
+    if is_event_followup:
+        lines.extend(
+            [
+                f"Melanjutkan pembahasan **{title} ({country})** sebelumnya (dijadwalkan `{ev_date}`{rel}), berikut penjabaran langsung dampaknya terhadap **{curr_label}**:",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                _explain_indicator_meaning(title, country),
+                "",
+            ]
+        )
 
     # 2. Analisis Kuantitatif Forecast vs Previous (Apakah Good or Bad untuk mata uang?)
     if fcst_num is not None and prev_num is not None:
@@ -940,9 +1002,17 @@ def synthesize_pure_rag_response(
     else:
         text = _build_contextual_rag_response(user_query, retrieval)
 
+    carried = retrieval.get("carried_context") or {}
+    carried_line = (
+        f"Memori Percakapan Terbawa: {carried}\n"
+        if carried
+        else ""
+    )
+
     pipeline_summary = (
         f"Engine: FinNews RAG Synthesizer (Lokal)\n"
         f"Gaya Pertanyaan: {style} | Intent Retrieval: {retrieval.get('intent')}\n"
+        f"{carried_line}"
         f"Aset Terdeteksi: {', '.join(retrieval.get('detected_currencies') or ['-'])}\n"
         f"Kata Kunci Pencarian (Cross-Lingual): {', '.join(retrieval.get('search_terms') or ['-'])}\n\n"
         f"{retrieval.get('context_text', '')}"

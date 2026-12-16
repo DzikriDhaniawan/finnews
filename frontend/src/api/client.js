@@ -27,13 +27,14 @@ export const api = {
   getHealth: () => request("/api/health"),
 
   // Chatbot RAG
-  sendChat: ({ message, session_id, currency_filter }) =>
+  sendChat: ({ message, session_id, currency_filter, history = [] }) =>
     request("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
         session_id: session_id || null,
         currency_filter: currency_filter && currency_filter !== "ALL" ? currency_filter : null,
+        history,
       }),
     }),
   getChatSessions: () => request("/api/chat/sessions"),

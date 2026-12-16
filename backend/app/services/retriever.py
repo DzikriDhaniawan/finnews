@@ -68,9 +68,19 @@ CALENDAR_HINTS = [
 EVENT_ANALYSIS_HINTS = [
     "bad or good", "good or bad", "bagus atau buruk", "baik atau buruk", "positif atau negatif",
     "prediksi", "prediksinya", "diperkirakan", "hasilnya gimana", "hasilnya bagaimana",
-    "bagaimana informasi", "jelaskan", "dampak", "pengaruh", "berdasarkan berita",
-    "analisis", "analisa", "prospek", "efeknya", "pengaruhnya", "menguat atau melemah",
+    "bagaimana informasi", "jelaskan", "dampak", "dampaknya", "pengaruh", "pengaruhnya",
+    "berdasarkan berita", "analisis", "analisa", "prospek", "efeknya", "imbasnya", "menguat atau melemah",
 ]
+
+FOLLOWUP_CUES = {
+    "dampaknya", "efeknya", "pengaruhnya", "imbasnya", "hasilnya", "perkiraannya", "prediksinya",
+    "rilisnya", "jadwalnya", "waktunya", "sentimennya", "prospeknya", "penyebabnya", "alasannya",
+    "faktornya", "arahnya", "itu", "tersebut", "tadi", "di atas", "sebelumnya", "lanjutannya",
+    "kalau begitu", "lalu", "terus", "jadi", "berarti", "artinya", "bagaimana kalau", "gimana kalau",
+    "bagaimana dengan", "gimana dengan", "kapan rilisnya", "jam berapa rilisnya", "berapa angkanya",
+    "bad or good", "good or bad", "bagus atau buruk", "baik atau buruk", "menguat atau melemah",
+    "naik atau turun", "untuk", "buat", "terhadap",
+}
 SENTIMENT_HINTS = [
     "sentimen", "prospek", "outlook", "arah", "tren", "trend", "bullish", "bearish",
     "bagaimana kondisi", "gimana kondisi", "analisis", "analisa", "peluang", "risiko",
@@ -449,17 +459,124 @@ def _score_article_relevance(
     return round(score, 2)
 
 
+def _extract_previous_memory(history: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Mengambil konteks aktif terakhir (event ekonomi / mata uang / topik) dari riwayat percakapan."""
+    if not history:
+        return {}
+
+    for turn in reversed(history[-6:]):
+        if turn.get("role") != "assistant":
+            continue
+        ctx = turn.get("rag_context") or {}
+        style = ctx.get("question_style") or ctx.get("intent")
+        if style in ("greeting", "out_of_domain", None):
+            continue
+
+        prev_event = ctx.get("primary_event_title")
+        prev_event_country = ctx.get("primary_event_country")
+        prev_currs = ctx.get("explicit_currencies") or ctx.get("detected_currencies") or []
+        prev_terms = ctx.get("search_terms") or []
+
+        if prev_event or prev_currs:
+            return {
+                "prev_event_title": prev_event,
+                "prev_event_country": prev_event_country,
+                "prev_currencies": list(prev_currs),
+                "prev_style": style,
+                "prev_search_terms": list(prev_terms),
+            }
+    return {}
+
+
 def retrieve_rag_context(
     query: str,
     currency_filter: str | None = None,
     top_k_news: int = 5,
     top_k_events: int = 5,
+    history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Pure Hybrid RAG Retriever (SQLite FTS5 + Currency/Topic Re-ranking + Structured Calendar SQL)."""
+    """Pure Hybrid RAG Retriever dengan memori konteks percakapan multi-turn."""
+    q_low = query.strip().lower()
     q_info = analyze_user_query(query, currency_filter=currency_filter)
+    prev_mem = _extract_previous_memory(history)
+
+    carried_context: dict[str, Any] = {}
+    impact_target_currencies: list[str] = []
+
+    # Resolusi konteks percakapan lanjutan (coreference) jika bukan off-topic eksplisit & bukan sapaan
+    has_explicit_off_topic = _has_term(q_low, OFF_TOPIC_TERMS)
+    has_followup_cue = _has_term(q_low, FOLLOWUP_CUES)
+    is_short_followup = len(q_low.split()) <= 9 and (
+        has_followup_cue or q_info["question_style"] in ("cause_analysis", "calendar_focus", "sentiment_outlook", "out_of_domain")
+    )
+
+    if prev_mem and not has_explicit_off_topic and q_info["question_style"] != "greeting":
+        prev_event_title = prev_mem.get("prev_event_title")
+        prev_event_country = prev_mem.get("prev_event_country")
+        prev_currencies = prev_mem.get("prev_currencies") or []
+        new_has_own_event = _matches_known_calendar_event(q_low)
+
+        # KASUS 1: Turn sebelumnya membahas event ekonomi spesifik (misal Core Retail Sales),
+        # lalu user bertanya lanjut: "apa dampaknya untuk usd?", "efeknya buat emas?", "kapan rilisnya?", "bagus atau buruk?"
+        wants_event_followup = (
+            bool(prev_event_title)
+            and not new_has_own_event
+            and (
+                has_followup_cue
+                or any(k in q_low for k in ("dampak", "pengaruh", "efek", "kapan", "jam berapa", "hasil", "prediksi", "perkiraan", "bad", "good"))
+            )
+            and q_info["question_style"] != "comparison"
+        )
+
+        if wants_event_followup:
+            impact_target_currencies = list(q_info["explicit_currencies"])
+            carried_context = {
+                "type": "event",
+                "event_title": prev_event_title,
+                "event_country": prev_event_country,
+                "impact_target_currencies": impact_target_currencies,
+            }
+            # Pastikan negara event sebelumnya tetap terambil untuk kalender
+            if prev_event_country and prev_event_country not in q_info["explicit_currencies"]:
+                q_info["explicit_currencies"] = [prev_event_country] + q_info["explicit_currencies"]
+
+            is_pure_time_ask = (
+                any(k in q_low for k in ("kapan", "jam berapa", "tanggal berapa"))
+                and not any(k in q_low for k in ("dampak", "pengaruh", "efek", "bad", "good", "bagus", "buruk", "prediksi"))
+            )
+            q_info["question_style"] = "calendar_focus" if is_pure_time_ask else "event_analysis"
+            q_info["retrieval_intent"] = "calendar" if is_pure_time_ask else "hybrid"
+
+        # KASUS 2: Turn sebelumnya membahas mata uang tertentu (misal EUR/USD atau IDR),
+        # lalu user bertanya lanjutan tanpa mengulang nama mata uangnya (misal "ada jadwal penting apa?", "sentimennya gimana?")
+        elif prev_currencies and not q_info["explicit_currencies"] and is_short_followup:
+            q_info["explicit_currencies"] = list(prev_currencies)
+            carried_context = {
+                "type": "currency",
+                "currencies": list(prev_currencies),
+            }
+            if q_info["question_style"] == "out_of_domain":
+                if any(k in q_low for k in CALENDAR_HINTS):
+                    q_info["question_style"] = "calendar_focus"
+                    q_info["retrieval_intent"] = "calendar"
+                elif any(k in q_low for k in CAUSE_HINTS):
+                    q_info["question_style"] = "cause_analysis"
+                    q_info["retrieval_intent"] = "hybrid"
+                elif any(k in q_low for k in SENTIMENT_HINTS):
+                    q_info["question_style"] = "sentiment_outlook"
+                    q_info["retrieval_intent"] = "hybrid"
+                else:
+                    q_info["question_style"] = "general_qa"
+                    q_info["retrieval_intent"] = "hybrid"
+
     intent = q_info["retrieval_intent"]
     explicit_currencies = q_info["explicit_currencies"]
     search_terms = _extract_search_terms(query)
+    if carried_context.get("type") == "event" and carried_context.get("event_title"):
+        event_tokens = _extract_search_terms(carried_context["event_title"])
+        for tok in event_tokens:
+            if tok not in search_terms:
+                search_terms.append(tok)
 
     if intent == "none":
         note = (
@@ -473,6 +590,9 @@ def retrieve_rag_context(
             "detected_currencies": [],
             "explicit_currencies": [],
             "mentioned_pairs": [],
+            "primary_event_title": None,
+            "primary_event_country": None,
+            "carried_context": {},
             "search_terms": [],
             "news_count": 0,
             "events_count": 0,
@@ -668,7 +788,19 @@ def retrieve_rag_context(
 
                 scored_cal.sort(key=lambda x: (-x[0], x[1], x[2]))
                 # Jika ada event yang cocok kuat dengan judul pertanyaan (hits >= 2), tampilkan hanya yang cocok (hits >= 1)
-                if scored_cal and scored_cal[0][0] >= 2:
+                if carried_context.get("type") == "event" and carried_context.get("event_title"):
+                    target_title_low = carried_context["event_title"].lower()
+                    exact_carried = [
+                        ev for _, _, _, ev in scored_cal
+                        if ev["title"].lower() == target_title_low
+                        and (not carried_context.get("event_country") or ev["country"] == carried_context.get("event_country"))
+                    ]
+                    if exact_carried:
+                        others = [ev for h, _, _, ev in scored_cal if ev not in exact_carried and h >= 1]
+                        matched_events = (exact_carried + others)[:top_k_events]
+                    else:
+                        matched_events = [ev for _, _, _, ev in scored_cal[:top_k_events]]
+                elif scored_cal and scored_cal[0][0] >= 2:
                     focused = [ev for h, _, _, ev in scored_cal if h >= 1]
                     matched_events = focused[:top_k_events]
                 else:
@@ -788,6 +920,16 @@ def retrieve_rag_context(
     )
 
     detected_fallback = detect_currencies(query) if not explicit_currencies else explicit_currencies
+    primary_event_title = (
+        matched_events[0]["title"]
+        if matched_events and q_info["question_style"] in ("event_analysis", "calendar_focus")
+        else carried_context.get("event_title")
+    )
+    primary_event_country = (
+        matched_events[0]["country"]
+        if matched_events and q_info["question_style"] in ("event_analysis", "calendar_focus")
+        else carried_context.get("event_country")
+    )
 
     return {
         "intent": intent,
@@ -795,6 +937,9 @@ def retrieve_rag_context(
         "detected_currencies": explicit_currencies or detected_fallback,
         "explicit_currencies": explicit_currencies,
         "mentioned_pairs": q_info["mentioned_pairs"],
+        "primary_event_title": primary_event_title,
+        "primary_event_country": primary_event_country,
+        "carried_context": carried_context,
         "search_terms": search_terms,
         "news_count": len(matched_news),
         "events_count": len(matched_events),

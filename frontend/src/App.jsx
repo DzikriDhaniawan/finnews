@@ -147,6 +147,13 @@ export default function App() {
     setThinkingHint("Memahami konteks pertanyaan Anda...");
     const startedAt = Date.now();
 
+    // Siapkan 6 pesan terakhir dari sesi aktif agar backend RAG memahami konteks percakapan lanjutan
+    const recentHistory = messages.slice(-6).map((m) => ({
+      role: m.role,
+      content: m.content,
+      rag_context: m.rag_context || {},
+    }));
+
     const optimisticUserMsg = {
       id: `tmp-${Date.now()}`,
       role: "user",
@@ -161,6 +168,7 @@ export default function App() {
         message: text,
         session_id: activeSessionId,
         currency_filter: chatCurrencyFilter,
+        history: recentHistory,
       });
 
       const ragCtx = res.assistant_message?.rag_context || {};
