@@ -63,6 +63,7 @@ CALENDAR_HINTS = [
     "besok", "forecast", "previous", "agenda", "kapan", "jam berapa", "berapa forecast",
     "keputusan suku bunga", "bank rate", "policy rate", "refinancing rate",
     "perkiraan", "konsensus", "core retail", "retail sales", "jobless", "philly", "home sales",
+    "akan datang", "yang rilis", "yg rilis", "keluar hari ini", "keluar besok", "nanti rilis",
 ]
 
 EVENT_ANALYSIS_HINTS = [
@@ -129,7 +130,12 @@ OFF_TOPIC_TERMS = {
     "matematika", "fisika", "kimia", "biologi", "sejarah", "penemu",
 }
 
-# Frasa generik yang hanya dianggap in-domain jika TIDAK ada kata off-topic
+# Kata inti fitur aplikasi FinNews (hanya valid jika TIDAK mengandung kata off-topic seperti timnas/film/cuaca)
+APP_CORE_REQUEST_TERMS = {
+    "berita", "news", "rilis", "jadwal", "kalender", "calendar", "agenda", "event",
+    "briefing", "ringkasan", "rangkuman", "headline", "sorotan",
+}
+
 GENERIC_FINNEWS_REQUESTS = (
     "berita terbaru", "berita hari ini", "update hari ini", "kabar terbaru",
     "jadwal minggu ini", "jadwal hari ini", "kalender minggu ini", "kalender hari ini",
@@ -244,30 +250,34 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
     # tidak boleh mengalahkan sinyal off-topic jika tidak ada istilah finansial/kode mata uang murni.
     has_off_topic = _has_term(q_low, OFF_TOPIC_TERMS)
     has_calendar_event_hit = (not has_off_topic) and _matches_known_calendar_event(q_low)
+    has_app_core_request = (not has_off_topic) and (
+        _has_term(q_low, APP_CORE_REQUEST_TERMS)
+        or any(phrase in q_low for phrase in GENERIC_FINNEWS_REQUESTS)
+    )
     has_strict_finance_signal = (
         bool(mentioned_pairs)
         or _has_term(q_low, FINANCE_DOMAIN_TERMS)
         or has_calendar_event_hit
     )
     has_currency_or_pair = bool(mentioned_pairs or explicit_currencies)
-    has_generic_fin_request = any(phrase in q_low for phrase in GENERIC_FINNEWS_REQUESTS)
     has_finance_signal = has_strict_finance_signal or (has_currency_or_pair and not has_off_topic)
 
     is_greeting = (
         not has_finance_signal
+        and not has_app_core_request
         and not has_off_topic
         and any(re.search(pat, q_low) for pat in GREETING_PATTERNS)
     )
 
     # Deteksi ketat out-of-domain:
     # - Jika ada kata off-topic & tidak ada sinyal finansial/pair ketat -> tolak
-    # - Jika tidak ada sinyal finansial/pair sama sekali, bukan sapaan, dan bukan permintaan berita/kalender generik -> tolak
+    # - Jika tidak ada sinyal finansial/pair, bukan sapaan, dan bukan permintaan inti berita/jadwal/rilis -> tolak
     is_out_of_domain = (
         (has_off_topic and not has_strict_finance_signal)
         or (
             not is_greeting
             and not has_finance_signal
-            and not has_generic_fin_request
+            and not has_app_core_request
         )
     )
 
