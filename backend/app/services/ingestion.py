@@ -570,7 +570,7 @@ async def _fetch_single_calendar(client: httpx.AsyncClient, url: str) -> tuple[s
         return None, []
 
 
-async def sync_live_data() -> dict[str, Any]:
+async def sync_live_data(timeout_seconds: float = 8.5) -> dict[str, Any]:
     """Menarik berita keuangan RSS & kalender ekonomi JSON secara paralel (live & cepat).
 
     - Menghapus data sample begitu data live berhasil masuk.
@@ -586,7 +586,7 @@ async def sync_live_data() -> dict[str, Any]:
         "Accept": "application/rss+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.8",
     }
 
-    async with httpx.AsyncClient(timeout=8.5, follow_redirects=True, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True, headers=headers) as client:
         rss_tasks = [_fetch_single_rss(client, cfg) for cfg in settings.rss_feeds]
         cal_tasks = [_fetch_single_calendar(client, url) for url in settings.economic_calendar_urls]
         rss_results, cal_results = await asyncio.gather(

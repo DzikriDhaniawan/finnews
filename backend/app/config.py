@@ -1,3 +1,5 @@
+import os
+import tempfile
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -51,7 +53,15 @@ class Settings(BaseSettings):
     )
 
     @property
+    def is_serverless(self) -> bool:
+        return bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+
+    @property
     def resolved_db_path(self) -> Path:
+        if self.is_serverless:
+            path = Path(tempfile.gettempdir()) / "forex_rag.db"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            return path
         base_dir = Path(__file__).resolve().parent.parent
         path = Path(self.database_path)
         if not path.is_absolute():

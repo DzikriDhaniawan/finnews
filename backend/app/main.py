@@ -1,10 +1,11 @@
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,11 +21,41 @@ from app.services.ingestion import (
 )
 
 scheduler = AsyncIOScheduler()
+_serverless_init_lock = asyncio.Lock()
+_serverless_last_sync_ts: float = 0.0
+_serverless_db_ready: bool = False
 
 
 async def scheduled_sync_and_briefing() -> None:
     await sync_live_data()
     generate_daily_briefing(force_refresh=True)
+
+
+async def ensure_serverless_ready() -> None:
+    """Inisialisasi SQLite di /tmp dan auto-sync live secara aman di lingkungan Vercel Serverless."""
+    global _serverless_db_ready, _serverless_last_sync_ts
+    now = time.monotonic()
+    stale_seconds = settings.auto_sync_interval_minutes * 60
+
+    if _serverless_db_ready and (now - _serverless_last_sync_ts) < stale_seconds:
+        return
+
+    async with _serverless_init_lock:
+        now = time.monotonic()
+        if not _serverless_db_ready:
+            init_db()
+            seed_sample_data_if_empty()
+            generate_daily_briefing(force_refresh=False)
+            _serverless_db_ready = True
+
+        if (now - _serverless_last_sync_ts) >= stale_seconds:
+            try:
+                await asyncio.wait_for(sync_live_data(timeout_seconds=4.5), timeout=5.5)
+                generate_daily_briefing(force_refresh=True)
+            except Exception:
+                # Fallback aman ke dataset lokal jika jaringan eksternal lambat saat cold start
+                pass
+            _serverless_last_sync_ts = time.monotonic()
 
 
 @asynccontextmanager
@@ -36,7 +67,11 @@ async def lifespan(app: FastAPI):
     # 3. Pastikan ringkasan harian hari ini sudah tersedia otomatis
     generate_daily_briefing(force_refresh=False)
 
-    # 4. Jadwalkan sinkronisasi berita & ringkasan harian otomatis
+    if settings.is_serverless:
+        yield
+        return
+
+    # 4. Jadwalkan sinkronisasi berita & ringkasan harian otomatis (mode server lokal/Docker)
     scheduler.add_job(
         scheduled_sync_and_briefing,
         "interval",
@@ -95,6 +130,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def serverless_bootstrap_middleware(request: Request, call_next):
+    if settings.is_serverless and request.url.path.startswith("/api"):
+        await ensure_serverless_ready()
+    return await call_next(request)
+
+
 app.include_router(chat.router)
 app.include_router(news.router)
 app.include_router(calendar.router)
@@ -103,19 +145,24 @@ app.include_router(analytics.router)
 
 @app.get("/api/health", tags=["System"])
 def health_check():
-    jobs = [
-        {
-            "id": job.id,
-            "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
-        }
-        for job in scheduler.get_jobs()
-    ]
+    jobs = (
+        [
+            {
+                "id": job.id,
+                "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
+            }
+            for job in scheduler.get_jobs()
+        ]
+        if not settings.is_serverless and scheduler.running
+        else []
+    )
     return {
         "status": "ok",
         "app_name": settings.app_name,
         "llm_provider": "pure-rag",
         "llm_connected": True,
-        "engine_mode": "Pure RAG (Lokal, Tanpa LLM)",
+        "engine_mode": "FinNews Engine",
+        "deployment_mode": "vercel-serverless" if settings.is_serverless else "standard",
         "auto_sync_interval_minutes": settings.auto_sync_interval_minutes,
         "last_sync": get_last_sync_state(),
         "scheduler_jobs": jobs,
@@ -124,7 +171,9 @@ def health_check():
 
 
 def _resolve_static_dir() -> Path | None:
-    """Mencari folder build React (untuk deployment Docker / Hugging Face Spaces)."""
+    """Mencari folder build React (untuk deployment Docker; di Vercel dilayani langsung oleh CDN)."""
+    if settings.is_serverless:
+        return None
     backend_dir = Path(__file__).resolve().parent.parent
     candidates = [
         backend_dir / "static",
