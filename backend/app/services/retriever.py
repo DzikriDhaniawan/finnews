@@ -484,7 +484,8 @@ def _extract_previous_memory(history: list[dict[str, Any]] | None) -> dict[str, 
 
         prev_event = ctx.get("primary_event_title")
         prev_event_country = ctx.get("primary_event_country")
-        prev_currs = ctx.get("explicit_currencies") or ctx.get("detected_currencies") or []
+        raw_currs = ctx.get("explicit_currencies") or []
+        prev_currs = [c for c in raw_currs if c and c.upper() != "GLOBAL"]
         prev_terms = ctx.get("search_terms") or []
 
         if prev_event or prev_currs:
@@ -749,13 +750,14 @@ def retrieve_rag_context(
                 params.append(now_utc_str)
 
             if explicit_currencies:
-                cal_codes = list(explicit_currencies)
+                cal_codes = [c for c in explicit_currencies if c and c.upper() != "GLOBAL"]
                 # Pergerakan Emas (XAU) & Rupiah (IDR) sangat dipengaruhi rilis data makro USD
                 if any(c in cal_codes for c in ("XAU", "IDR")) and "USD" not in cal_codes:
                     cal_codes.append("USD")
-                placeholders = ",".join("?" for _ in cal_codes)
-                sql += f" AND country IN ({placeholders})"
-                params.extend(cal_codes)
+                if cal_codes:
+                    placeholders = ",".join("?" for _ in cal_codes)
+                    sql += f" AND country IN ({placeholders})"
+                    params.extend(cal_codes)
 
             if q_info["high_impact_only"]:
                 sql += " AND LOWER(impact) = 'high'"
@@ -929,7 +931,7 @@ def retrieve_rag_context(
         else "Belum ada data berita atau kalender ekonomi yang cocok di basis data lokal."
     )
 
-    detected_fallback = detect_currencies(query) if not explicit_currencies else explicit_currencies
+    detected_fallback = [c for c in detect_currencies(query) if c != "GLOBAL"] if not explicit_currencies else explicit_currencies
     primary_event_title = (
         matched_events[0]["title"]
         if matched_events and q_info["question_style"] in ("event_analysis", "calendar_focus")
