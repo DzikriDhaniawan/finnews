@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from app.config import settings
 from app.database import db_cursor, parse_json_field
 from app.services.rag_synthesizer import synthesize_pure_rag_response
 from app.services.retriever import retrieve_rag_context
@@ -106,31 +107,6 @@ async def handle_chat_query(
     active_session_id = session_id or f"sess_{uuid.uuid4().hex[:12]}"
     session_title = (message.strip()[:56] + "...") if len(message.strip()) > 56 else message.strip()
 
-    with db_cursor() as cur:
-        cur.execute("SELECT id FROM chat_sessions WHERE id = ?", (active_session_id,))
-        if not cur.fetchone():
-            cur.execute(
-                """
-                INSERT INTO chat_sessions (id, title, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (active_session_id, session_title, now_iso, now_iso),
-            )
-        else:
-            cur.execute(
-                "UPDATE chat_sessions SET updated_at = ? WHERE id = ?",
-                (now_iso, active_session_id),
-            )
-
-        cur.execute(
-            """
-            INSERT INTO chat_messages (session_id, role, content, citations, rag_context, llm_status, created_at)
-            VALUES (?, 'user', ?, '[]', '{}', 'user', ?)
-            """,
-            (active_session_id, message.strip(), now_iso),
-        )
-        user_msg_id = cur.lastrowid
-
     # 1. Tahap Retrieval (Hybrid Pure RAG: Berita FTS5 + Re-ranking + Kalender Ekonomi SQL)
     retrieval = retrieve_rag_context(
         query=message,
@@ -158,7 +134,63 @@ async def handle_chat_query(
     }
 
     reply_time = datetime.now(timezone.utc).isoformat()
+
+    # Di mode Vercel Serverless, tidak perlu menyimpan obrolan user ke /tmp bersama (100% privat di device user)
+    if settings.is_serverless:
+        base_id = int(datetime.now(timezone.utc).timestamp() * 1000)
+        user_msg = {
+            "id": base_id,
+            "session_id": active_session_id,
+            "role": "user",
+            "content": message.strip(),
+            "citations": [],
+            "rag_context": {},
+            "llm_status": "user",
+            "created_at": now_iso,
+        }
+        assistant_msg = {
+            "id": base_id + 1,
+            "session_id": active_session_id,
+            "role": "assistant",
+            "content": synthesis.text,
+            "citations": retrieval["citations"],
+            "rag_context": rag_debug_payload,
+            "llm_status": synthesis.engine,
+            "created_at": reply_time,
+        }
+        return {
+            "session_id": active_session_id,
+            "user_message": user_msg,
+            "assistant_message": assistant_msg,
+            "llm_configured": True,
+            "llm_provider": "pure-rag",
+        }
+
     with db_cursor() as cur:
+        cur.execute("SELECT id FROM chat_sessions WHERE id = ?", (active_session_id,))
+        if not cur.fetchone():
+            cur.execute(
+                """
+                INSERT INTO chat_sessions (id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (active_session_id, session_title, now_iso, now_iso),
+            )
+        else:
+            cur.execute(
+                "UPDATE chat_sessions SET updated_at = ? WHERE id = ?",
+                (now_iso, active_session_id),
+            )
+
+        cur.execute(
+            """
+            INSERT INTO chat_messages (session_id, role, content, citations, rag_context, llm_status, created_at)
+            VALUES (?, 'user', ?, '[]', '{}', 'user', ?)
+            """,
+            (active_session_id, message.strip(), now_iso),
+        )
+        user_msg_id = cur.lastrowid
+
         cur.execute(
             """
             INSERT INTO chat_messages (session_id, role, content, citations, rag_context, llm_status, created_at)

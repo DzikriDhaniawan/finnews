@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Menu, Plus, RefreshCw } from "lucide-react";
 import { api } from "./api/client";
+import {
+  loadLocalSessions,
+  removeLocalSession,
+  upsertLocalChatTurn,
+} from "./utils/chatStorage";
 import Sidebar, { NAV_ITEMS } from "./components/Sidebar";
 import ChatPanel from "./components/ChatPanel";
 import DailyBriefingPanel from "./components/DailyBriefingPanel";
@@ -13,8 +18,8 @@ export default function App() {
   const [health, setHealth] = useState(null);
   const [toast, setToast] = useState(null);
 
-  // Chat state
-  const [sessions, setSessions] = useState([]);
+  // Chat state (tersimpan privat per device di localStorage)
+  const [sessions, setSessions] = useState(() => loadLocalSessions());
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [sending, setSending] = useState(false);
@@ -47,9 +52,8 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const [h, sess] = await Promise.all([api.getHealth(), api.getChatSessions()]);
+      const h = await api.getHealth();
       setHealth(h);
-      setSessions(sess);
     } catch (err) {
       showToast(`Gagal terhubung ke backend FastAPI: ${err.message}`, "error");
     }
@@ -117,15 +121,11 @@ export default function App() {
     loadDataHub();
   }, [loadBootstrap, loadBriefing, loadAnalytics, loadDataHub]);
 
-  const handleSelectSession = async (sessionId) => {
+  const handleSelectSession = (sessionId) => {
     setStreamingMessageId(null);
     setActiveSessionId(sessionId);
-    try {
-      const hist = await api.getSessionMessages(sessionId);
-      setMessages(hist);
-    } catch (err) {
-      showToast(`Gagal memuat riwayat chat: ${err.message}`, "error");
-    }
+    const chosen = sessions.find((s) => s.id === sessionId);
+    setMessages(chosen?.messages || []);
   };
 
   const handleNewChat = () => {
@@ -134,15 +134,10 @@ export default function App() {
     setMessages([]);
   };
 
-  const handleDeleteSession = async (sessionId) => {
-    try {
-      await api.deleteChatSession(sessionId);
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-      if (activeSessionId === sessionId) {
-        handleNewChat();
-      }
-    } catch (err) {
-      showToast(`Gagal menghapus sesi: ${err.message}`, "error");
+  const handleDeleteSession = (sessionId) => {
+    setSessions((prev) => removeLocalSession(prev, sessionId));
+    if (activeSessionId === sessionId) {
+      handleNewChat();
     }
   };
 
@@ -198,8 +193,14 @@ export default function App() {
       ]);
       setStreamingMessageId(res.assistant_message.id);
 
-      const updatedSessions = await api.getChatSessions();
-      setSessions(updatedSessions);
+      setSessions((prev) =>
+        upsertLocalChatTurn(prev, {
+          sessionId: res.session_id,
+          firstMessageText: text,
+          userMessage: res.user_message,
+          assistantMessage: res.assistant_message,
+        })
+      );
     } catch (err) {
       setMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
       showToast(`Gagal mengirim pesan: ${err.message}`, "error");
