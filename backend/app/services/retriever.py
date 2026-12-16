@@ -65,6 +65,12 @@ CALENDAR_HINTS = [
     "perkiraan", "konsensus", "core retail", "retail sales", "jobless", "philly", "home sales",
 ]
 
+EVENT_ANALYSIS_HINTS = [
+    "bad or good", "good or bad", "bagus atau buruk", "baik atau buruk", "positif atau negatif",
+    "prediksi", "prediksinya", "diperkirakan", "hasilnya gimana", "hasilnya bagaimana",
+    "bagaimana informasi", "jelaskan", "dampak", "pengaruh", "berdasarkan berita",
+    "analisis", "analisa", "prospek", "efeknya", "pengaruhnya", "menguat atau melemah",
+]
 SENTIMENT_HINTS = [
     "sentimen", "prospek", "outlook", "arah", "tren", "trend", "bullish", "bearish",
     "bagaimana kondisi", "gimana kondisi", "analisis", "analisa", "peluang", "risiko",
@@ -260,6 +266,8 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
     wants_calendar = any(h in q_low for h in CALENDAR_HINTS)
     wants_sentiment = any(h in q_low for h in SENTIMENT_HINTS)
     wants_summary = any(h in q_low for h in SUMMARY_HINTS)
+    wants_event_analysis = any(h in q_low for h in EVENT_ANALYSIS_HINTS)
+    wants_news_explicit = any(k in q_low for k in ("berita", "news", "beria", "informasi", "data lainnya"))
 
     # Tentukan question style utama untuk penyusunan narasi yang kontekstual
     if is_greeting:
@@ -270,6 +278,11 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
         retrieval_intent = "none"
     elif wants_compare:
         question_style = "comparison"
+        retrieval_intent = "hybrid"
+    elif has_calendar_event_hit and (wants_event_analysis or wants_news_explicit or wants_cause or wants_sentiment):
+        # User menanyakan analisis/prediksi/dampak (good/bad) dari indikator ekonomi spesifik ->
+        # WAJIB ambil KEDUANYA (event kalender + berita live terkait)!
+        question_style = "event_analysis"
         retrieval_intent = "hybrid"
     elif wants_cause:
         question_style = "cause_analysis"
@@ -678,6 +691,35 @@ def retrieve_rag_context(
                 matched_events = [
                     _enrich_event_temporal_status(dict(r), now_utc) for r in cur.fetchall()
                 ]
+
+    # Untuk event_analysis, jika user tidak menyebut mata uang eksplisit (misal cuma ketik "core retail sales"),
+    # setelah event utama ditemukan, pastikan berita yang ditarik mencakup mata uang event tersebut (misal USD)
+    if q_info["question_style"] == "event_analysis" and matched_events and not explicit_currencies:
+        primary_ev_country = (matched_events[0].get("country") or "").upper()
+        if primary_ev_country:
+            with db_cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, title, summary, content, source, url,
+                           published_at, currencies, sentiment_label, sentiment_score, keywords
+                    FROM news_articles
+                    ORDER BY published_at DESC
+                    LIMIT 100
+                    """
+                )
+                refetched = []
+                for r in cur.fetchall():
+                    row = dict(r)
+                    row["currencies"] = parse_json_field(row["currencies"], [])
+                    row["keywords"] = parse_json_field(row["keywords"], [])
+                    if primary_ev_country in row["currencies"]:
+                        row["relevance_score"] = _score_article_relevance(
+                            row, search_terms=search_terms, explicit_currencies=[primary_ev_country]
+                        )
+                        refetched.append(row)
+                if refetched:
+                    refetched.sort(key=lambda x: (x["relevance_score"], x["published_at"]), reverse=True)
+                    matched_news = refetched[:top_k_news]
 
     # Susun sitasi & ringkasan dokumen konteks terambil
     citations: list[dict[str, Any]] = []

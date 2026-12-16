@@ -357,6 +357,246 @@ def _describe_event_significance(ev: dict[str, Any]) -> str:
     return "Selisih antara angka aktual (*Actual*) dan perkiraan (*Forecast*) akan menjadi pemicu utama arah volatilitas saat rilis."
 
 
+def _parse_numeric_metric(raw: str) -> float | None:
+    if not raw:
+        return None
+    s = raw.strip().replace(",", "")
+    m = re.match(r"^(-?\d+(?:\.\d+)?)\s*([%KMBT]?)$", s, re.IGNORECASE)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2).upper()
+    if unit == "K":
+        val *= 1_000
+    elif unit == "M":
+        val *= 1_000_000
+    elif unit == "B":
+        val *= 1_000_000_000
+    return val
+
+
+def _is_inverse_indicator(title: str) -> bool:
+    t = title.lower()
+    return any(k in t for k in ("unemployment", "jobless", "claims", "deficit"))
+
+
+def _explain_indicator_meaning(title: str, country: str) -> str:
+    t = title.lower()
+    curr_name = _format_currency_label(country)
+    if "core retail" in t:
+        return (
+            f"**{title}** mengukur perubahan nilai penjualan ritel di luar sektor otomotif yang cenderung fluktuatif. "
+            f"Indikator ini menjadi tolok ukur utama kekuatan konsumsi rumah tangga dan sangat diperhatikan bank sentral dalam menilai daya tahan ekonomi {curr_name}."
+        )
+    if "retail sales" in t:
+        return (
+            f"**{title}** mencerminkan total belanja konsumen ritel sebagai motor utama pertumbuhan ekonomi yang memengaruhi ekspektasi suku bunga {curr_name}."
+        )
+    if any(k in t for k in ("bank rate", "policy rate", "refinancing rate", "interest rate", "monetary policy")):
+        return (
+            f"**{title}** merupakan keputusan utama suku bunga acuan bank sentral yang secara langsung menentukan daya tarik imbal hasil {curr_name}."
+        )
+    if any(k in t for k in ("cpi", "ppi", "pce", "inflation")):
+        return (
+            f"**{title}** mengukur laju tekanan inflasi yang menjadi pertimbangan paling krusial bagi bank sentral dalam menentukan arah suku bunga {curr_name}."
+        )
+    if any(k in t for k in ("nfp", "payroll", "employment", "unemployment", "jobless")):
+        return (
+            f"**{title}** menggambarkan tingkat ketatnya pasar tenaga kerja, yang secara langsung memengaruhi ekspektasi pertumbuhan upah, inflasi, dan suku bunga {curr_name}."
+        )
+    if "gdp" in t:
+        return (
+            f"**{title}** mengukur laju pertumbuhan ekonomi secara keseluruhan dan menjadi indikator utama kesehatan makroekonomi {curr_name}."
+        )
+    if any(k in t for k in ("pmi", "philly", "manufacturing", "services")):
+        return (
+            f"**{title}** merupakan indikator awal (*leading indicator*) aktivitas bisnis dan sektor industri yang sering memberi sinyal awal perlambatan atau ekspansi ekonomi {curr_name}."
+        )
+    return (
+        f"**{title}** merupakan rilis indikator makroekonomi penting yang menjadi acuan pelaku pasar dalam menilai prospek kebijakan moneter {curr_name}."
+    )
+
+
+def _build_event_analysis_response(user_query: str, retrieval: dict[str, Any]) -> str:
+    """Analisis mendalam indikator kalender ekonomi: arti indikator, perbandingan Forecast vs Previous (Good/Bad),
+    skenario bullish/bearish saat rilis, dan konteks berita live terbaru."""
+    events = retrieval.get("event_items") or []
+    news_items = retrieval.get("news_items") or []
+    search_terms = retrieval.get("search_terms") or []
+
+    if not events:
+        return _build_contextual_rag_response(user_query, retrieval)
+
+    # Jika beberapa event cocok dan event teratas tidak punya angka forecast numerik (misal "MPC Votes" 5-0-4),
+    # utamakan event saudara di negara & jam yang sama yang memiliki angka numerik jelas (misal "Official Bank Rate" 4.25%)
+    primary = events[0]
+    if _parse_numeric_metric(primary.get("forecast") or "") is None:
+        for alt in events[1:3]:
+            if (
+                alt.get("country") == primary.get("country")
+                and alt.get("event_date") == primary.get("event_date")
+                and _parse_numeric_metric(alt.get("forecast") or "") is not None
+            ):
+                primary = alt
+                break
+    country = (primary.get("country") or "USD").upper()
+    curr_label = _format_currency_label(country)
+    title = primary["title"]
+    ev_date = primary.get("event_date", "-")
+    rel = f" ({primary['relative_time']})" if primary.get("relative_time") else ""
+    fcst_str = (primary.get("forecast") or "").strip()
+    prev_str = (primary.get("previous") or "").strip()
+
+    fcst_num = _parse_numeric_metric(fcst_str)
+    prev_num = _parse_numeric_metric(prev_str)
+    inverse = _is_inverse_indicator(title)
+
+    # 1. Pembuka langsung menjawab inti pertanyaan + penjelasan indikator
+    lines: list[str] = [
+        _explain_indicator_meaning(title, country),
+        "",
+    ]
+
+    # 2. Analisis Kuantitatif Forecast vs Previous (Apakah Good or Bad untuk mata uang?)
+    if fcst_num is not None and prev_num is not None:
+        diff = fcst_num - prev_num
+        is_positive_surprise_direction = (diff < 0) if inverse else (diff > 0)
+        is_negative_direction = (diff > 0) if inverse else (diff < 0)
+
+        if abs(diff) < 1e-9:
+            verdict_label = f"**Netral / Stabil untuk {country}**"
+            verdict_reason = (
+                f"karena perkiraan pasar (`{fcst_str}`) sama persis dengan rilis sebelumnya (`{prev_str}`), "
+                f"menandakan pasar belum mengantisipasi perubahan tren besar sebelum angka aktual keluar."
+            )
+        elif is_positive_surprise_direction:
+            verdict_label = f"**Cenderung Positif (Good / Bullish for {country})**"
+            direction_word = "menurun (membaik)" if inverse else "meningkat"
+            verdict_reason = (
+                f"karena konsensus pasar memperkirakan angka {direction_word} dari `{prev_str}` menjadi `{fcst_str}`, "
+                f"yang memberi sinyal fundamental lebih solid dan berpotensi menjaga sikap ketat bank sentral."
+            )
+        else:
+            verdict_label = f"**Cenderung Kurang Baik (Bad / Bearish for {country})**"
+            direction_word = "naik (memburuk)" if inverse else "melambat / turun"
+            extra_contraction = " hingga masuk ke zona kontraksi negatif" if (not inverse and fcst_num < 0 <= prev_num) else ""
+            verdict_reason = (
+                f"karena konsensus pasar memperkirakan angka {direction_word} dari `{prev_str}` ke `{fcst_str}`{extra_contraction}. "
+                f"Ekspektasi pelemahan ini biasanya mengurangi dukungan bagi sikap terlalu ketat (*hawkish*) dari bank sentral."
+            )
+
+        lines.append(
+            f"**Penilaian Konsensus Awal** ({title} · `{ev_date}`{rel}):\n"
+            f"Secara angka perkiraan sebelum rilis, ekspektasi pasar saat ini {verdict_label} {verdict_reason}"
+        )
+
+        # Cek jika ada rilis pendamping pada jam & negara yang sama (misal Core Retail Sales + Headline Retail Sales)
+        companions = [
+            e for e in events
+            if e.get("id") != primary.get("id")
+            and e.get("country") == country
+            and e.get("event_date") == ev_date
+        ][:2]
+        if companions:
+            comp_parts = []
+            for c_ev in companions:
+                cf = c_ev.get("forecast") or "-"
+                cp = c_ev.get("previous") or "-"
+                comp_parts.append(f"**{c_ev['title']}** (forecast `{cf}` vs sebelumnya `{cp}`)")
+            lines.append(
+                f"Di waktu yang sama juga dirilis {', '.join(comp_parts)}, sehingga pasar akan membaca keduanya secara bersamaan."
+            )
+
+        # 3. Skenario Konkret Good vs Bad Saat Rilis Aktual
+        lines.append("")
+        lines.append(f"**Skenario Dampak Saat Rilis untuk {curr_label}:**")
+        if inverse:
+            lines.append(
+                f"- **Good for {country} (Bullish):** Jika angka aktual keluar **lebih rendah dari `{fcst_str}`** "
+                f"→ menandakan kondisi lebih kuat dari kekhawatiran pasar, berpotensi mendorong penguatan **{country}**."
+            )
+            lines.append(
+                f"- **Bad for {country} (Bearish):** Jika angka aktual keluar **lebih tinggi dari `{fcst_str}`** "
+                f"→ mengonfirmasi pelemahan yang bisa memicu tekanan jual pada **{country}**."
+            )
+        else:
+            lines.append(
+                f"- **Good for {country} (Bullish):** Jika angka aktual keluar **di atas `{fcst_str}`** "
+                f"(terutama jika jauh melampaui konsensus) → mengindikasikan ekonomi lebih tangguh dari perkiraan pasar, "
+                f"mendukung imbal hasil obligasi serta berpotensi **menguatkan {country}**."
+            )
+            usd_ripple = (
+                " (sekaligus membuka ruang rebound bagi Emas/XAU, EUR/USD, dan Rupiah)"
+                if country == "USD"
+                else ""
+            )
+            lines.append(
+                f"- **Bad for {country} (Bearish):** Jika angka aktual keluar **sesuai `{fcst_str}` atau lebih rendah lagi** "
+                f"→ mengonfirmasi perlambatan sesuai kekhawatiran pasar dan berpotensi **menekan {country}**{usd_ripple}."
+            )
+    else:
+        lines.append(
+            f"**Jadwal & Fokus Rilis:** **{title} ({country})** dijadwalkan pada `{ev_date}`{rel}. "
+            f"Karena agenda ini tidak memiliki perbandingan angka *forecast* vs *previous* numerik, pelaku pasar akan menilai nada pernyataan resminya — "
+            f"nada ketat (*hawkish*) cenderung **Good for {country}**, sedangkan nada lunak (*dovish*) cenderung **Bad for {country}**."
+        )
+
+    # 4. Konteks Berita Keuangan Live Terkait (menghubungkan data kalender dengan kondisi pasar aktual!)
+    if news_items:
+        scores = [float(a.get("sentiment_score") or 0.0) for a in news_items]
+        avg_score = sum(scores) / len(scores)
+        bull_cnt = sum(1 for a in news_items if a.get("sentiment_label") == "bullish")
+        bear_cnt = sum(1 for a in news_items if a.get("sentiment_label") == "bearish")
+        mood = _describe_sentiment_soft(avg_score, bull_cnt, bear_cnt)
+
+        lines.append("")
+        lines.append(f"**Konteks Berita Live Terkait {curr_label} Menjelang Rilis:**")
+        lines.append(
+            f"Dari {len(news_items)} berita terbaru yang berkaitan dengan **{country}**, sentimen pasar menjelang rilis saat ini {mood} (skor `{avg_score:+.2f}`)."
+        )
+        lines.extend(_build_news_story_paragraphs(news_items, search_terms, limit=2))
+
+        # Kesimpulan tajam yang menggabungkan positioning berita live + angka konsensus!
+        lines.append("")
+        if fcst_num is not None and prev_num is not None:
+            is_cons_weak = (fcst_num > prev_num) if inverse else (fcst_num < prev_num)
+            is_cons_strong = (fcst_num < prev_num) if inverse else (fcst_num > prev_num)
+            if avg_score >= 0.05 and is_cons_weak:
+                lines.append(
+                    f"**Kesimpulan Taktis:** Di tengah sentimen berita **{country}** yang cenderung positif (skor `{avg_score:+.2f}`), "
+                    f"konsensus **{title}** justru diperkirakan melemah (`{fcst_str}` vs `{prev_str}`). "
+                    f"Kondisi kontras ini membuat risiko koreksi/*profit-taking* cukup tinggi jika rilis aktual benar-benar lemah; "
+                    f"sebaliknya, kejutan di atas `{fcst_str}` dapat memperpanjang momentum penguatan **{country}**."
+                )
+            elif avg_score <= -0.05 and is_cons_strong:
+                lines.append(
+                    f"**Kesimpulan Taktis:** Meskipun berita **{country}** belakangan masih bernada tertekan (skor `{avg_score:+.2f}`), "
+                    f"konsensus **{title}** justru membaik (`{fcst_str}` vs `{prev_str}`). "
+                    f"Jika rilis aktual memenuhi atau melampaui `{fcst_str}`, hal ini berpotensi menjadi pemicu *rebound* jangka pendek bagi **{country}**."
+                )
+            elif is_cons_weak:
+                lines.append(
+                    f"**Kesimpulan Taktis:** Baik sentimen berita maupun konsensus **{title}** (`{fcst_str}` vs `{prev_str}`) sama-sama mengarah pada kehati-hatian terhadap **{country}**. "
+                    f"Rilis aktual di bawah `{fcst_str}` berisiko memperdalam pelemahan, sementara hanya kejutan positif yang kuat yang mampu membalikkan sentimen."
+                )
+            else:
+                lines.append(
+                    f"**Kesimpulan Taktis:** Dengan konsensus **{title}** di `{fcst_str}` (vs `{prev_str}`) dan berita live **{country}** yang masih dinamis, "
+                    f"perhatikan reaksi volatilitas awal pada `{ev_date}` terutama jika terjadi deviasi besar dari angka konsensus."
+                )
+        else:
+            lines.append(
+                f"**Kesimpulan Taktis:** Fokus utama untuk **{country}** tertuju pada nada pernyataan resmi **{title}** pada `{ev_date}` serta respons pasar terhadap selisih ekspektasi kebijakan bank sentral."
+            )
+    else:
+        lines.append("")
+        lines.append(
+            f"**Kesimpulan Taktis:** Fokus utama pasar untuk **{country}** tertuju pada selisih antara angka aktual **{title}** dan konsensus `{fcst_str or '-'}` saat rilis `{ev_date}`."
+        )
+
+    return "\n".join(lines)
+
+
 def _build_calendar_only_response(user_query: str, retrieval: dict[str, Any]) -> str:
     events = retrieval.get("event_items") or []
     subject = _format_subject(retrieval)
@@ -393,7 +633,7 @@ def _build_calendar_only_response(user_query: str, retrieval: dict[str, Any]) ->
             num_part = "berbentuk pernyataan/keputusan kebijakan tanpa angka konsensus tunggal"
 
         lines.append(
-            f"Untuk **{top['title']} ({top['country']})**, jadwal rilisnya adalah **`{top['event_date']}`**{rel}, {num_part}."
+            f"Untuk **{top['title']} ({top['country']})**, jadwal rilisnya adalah `{top['event_date']}`{rel}, {num_part}."
         )
         lines.append("")
     elif all_released:
@@ -405,7 +645,7 @@ def _build_calendar_only_response(user_query: str, retrieval: dict[str, Any]) ->
     else:
         lines.append(
             f"Berikut rangkuman agenda kalender ekonomi **mendatang** terkait **{subject}** yang masih akan dirilis. "
-            f"Tercatat **{len(events)} jadwal relevan**, termasuk **{len(high_events)} rilis berdampak tinggi (*High Impact*)**:"
+            f"Tercatat **{len(events)} jadwal relevan**, termasuk **{len(high_events)} rilis berdampak tinggi** (*High Impact*):"
         )
         lines.append("")
 
@@ -693,6 +933,8 @@ def synthesize_pure_rag_response(
         text = _build_out_of_domain_response()
     elif style == "comparison":
         text = _build_comparison_response(retrieval)
+    elif style == "event_analysis":
+        text = _build_event_analysis_response(user_query, retrieval)
     elif style == "calendar_focus":
         text = _build_calendar_only_response(user_query, retrieval)
     else:
