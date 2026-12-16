@@ -587,8 +587,20 @@ async def sync_live_data(timeout_seconds: float = 8.5) -> dict[str, Any]:
     }
 
     async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=True, headers=headers) as client:
-        rss_tasks = [_fetch_single_rss(client, cfg) for cfg in settings.rss_feeds]
-        cal_tasks = [_fetch_single_calendar(client, url) for url in settings.economic_calendar_urls]
+        async def _safe_rss(cfg: dict[str, str]):
+            try:
+                return await asyncio.wait_for(_fetch_single_rss(client, cfg), timeout=timeout_seconds)
+            except Exception:
+                return None, []
+
+        async def _safe_cal(url: str):
+            try:
+                return await asyncio.wait_for(_fetch_single_calendar(client, url), timeout=timeout_seconds)
+            except Exception:
+                return None, []
+
+        rss_tasks = [_safe_rss(cfg) for cfg in settings.rss_feeds]
+        cal_tasks = [_safe_cal(url) for url in settings.economic_calendar_urls]
         rss_results, cal_results = await asyncio.gather(
             asyncio.gather(*rss_tasks),
             asyncio.gather(*cal_tasks),

@@ -37,25 +37,34 @@ async def ensure_serverless_ready() -> None:
     now = time.monotonic()
     stale_seconds = settings.auto_sync_interval_minutes * 60
 
-    if _serverless_db_ready and (now - _serverless_last_sync_ts) < stale_seconds:
+    if _serverless_db_ready and _serverless_last_sync_ts > 0 and (now - _serverless_last_sync_ts) < stale_seconds:
         return
 
     async with _serverless_init_lock:
         now = time.monotonic()
         if not _serverless_db_ready:
             init_db()
-            seed_sample_data_if_empty()
-            generate_daily_briefing(force_refresh=False)
             _serverless_db_ready = True
 
-        if (now - _serverless_last_sync_ts) >= stale_seconds:
+        if _serverless_last_sync_ts == 0 or (now - _serverless_last_sync_ts) >= stale_seconds:
+            sync_ok = False
             try:
-                await asyncio.wait_for(sync_live_data(timeout_seconds=4.5), timeout=5.5)
-                generate_daily_briefing(force_refresh=True)
+                # Tiap feed dibatasi 4.0s secara independen sehingga 1 feed lambat
+                # tidak membatalkan feed lain yang sudah berhasil
+                res = await sync_live_data(timeout_seconds=4.0)
+                sync_ok = res.get("mode") == "live"
             except Exception:
-                # Fallback aman ke dataset lokal jika jaringan eksternal lambat saat cold start
-                pass
-            _serverless_last_sync_ts = time.monotonic()
+                sync_ok = False
+
+            # Hanya gunakan fallback sample jika DB masih benar-benar kosong
+            seed_sample_data_if_empty()
+            generate_daily_briefing(force_refresh=True)
+
+            if sync_ok:
+                _serverless_last_sync_ts = time.monotonic()
+            else:
+                # Jika live sync gagal sementara, coba lagi setelah 60 detik (bukan 15 menit)
+                _serverless_last_sync_ts = time.monotonic() - stale_seconds + 60
 
 
 @asynccontextmanager
