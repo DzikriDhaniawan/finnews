@@ -62,6 +62,7 @@ CALENDAR_HINTS = [
     "nfp", "cpi", "gdp", "fomc", "high impact", "berdampak tinggi", "minggu ini",
     "besok", "forecast", "previous", "agenda", "kapan", "jam berapa", "berapa forecast",
     "keputusan suku bunga", "bank rate", "policy rate", "refinancing rate",
+    "perkiraan", "konsensus", "core retail", "retail sales", "jobless", "philly", "home sales",
 ]
 
 SENTIMENT_HINTS = [
@@ -85,7 +86,9 @@ FINANCE_DOMAIN_TERMS = {
     "keuangan", "finansial", "ekonomi", "economy", "makro", "macro", "pasar", "market", "saham", "indeks", "nasdaq", "sp500",
     "sentimen", "bullish", "bearish", "hawkish", "dovish", "volatilitas", "koreksi", "rebound", "breakout", "support", "resistance",
     "suku bunga", "bunga", "rate", "interest", "inflasi", "inflation", "deflasi",
-    "cpi", "ppi", "pce", "nfp", "payroll", "gdp", "pdb", "pmi", "retail sales",
+    "cpi", "ppi", "pce", "nfp", "payroll", "gdp", "pdb", "pmi", "retail sales", "core retail", "retail",
+    "jobless", "claims", "philly", "ism", "ifo", "zew", "jolts", "adp", "uom", "michigan", "home sales",
+    "durable goods", "trade balance", "current account", "manufacturing", "wholesale", "konsensus",
     "tenaga kerja", "pengangguran", "unemployment", "labor", "resesi", "recession",
     "obligasi", "bond", "yield", "treasury", "gilt", "intervensi", "intervention",
     "bank sentral", "central bank", "bank indonesia", "the fed", "fed", "fomc", "powell", "ecb", "lagarde",
@@ -126,6 +129,35 @@ def _has_term(text: str, terms: set[str]) -> bool:
         else:
             if re.search(rf"\b{re.escape(term)}\b", text):
                 return True
+    return False
+
+
+def _matches_known_calendar_event(q_low: str) -> bool:
+    """Cek apakah pertanyaan menyebut indikator yang benar-benar ada di tabel kalender ekonomi live."""
+    tokens = [
+        t for t in re.findall(r"[a-zA-Z]{4,}", q_low)
+        if t not in {
+            "yang", "akan", "pada", "dari", "untuk", "dengan", "tentang", "bagaimana",
+            "gimana", "berapa", "kapan", "hari", "minggu", "bulan", "tahun", "bentar",
+            "lagi", "rilis", "perkiraan", "prediksi", "berita", "beria", "jadwal",
+            "kalender", "hari", "besok", "kemarin", "nanti", "sekarang", "terbaru",
+            "adalah", "apakah", "tolong", "jelaskan", "kasih", "tahu", "siapa", "penemu",
+            "cuaca", "jakarta", "resep", "timnas", "indonesia", "kode", "python",
+        }
+    ]
+    if not tokens:
+        return False
+    try:
+        with db_cursor() as cur:
+            cur.execute("SELECT DISTINCT LOWER(title) AS t FROM economic_events")
+            titles = [r["t"] for r in cur.fetchall()]
+        for title in titles:
+            # Cocok jika minimal 2 token cocok (misal "core" + "retail") atau 1 token unik >= 6 huruf cocok tepat
+            matched = [tok for tok in tokens if re.search(rf"\b{re.escape(tok)}\b", title)]
+            if len(matched) >= 2 or any(len(m) >= 6 for m in matched):
+                return True
+    except Exception:
+        return False
     return False
 
 
@@ -194,9 +226,14 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
     # 2. Evaluasi sinyal domain vs off-topic SETELAH deteksi pair & mata uang
     # Nama negara umum (misal "inggris" pada "liga inggris" atau "jepang" pada "anime jepang")
     # tidak boleh mengalahkan sinyal off-topic jika tidak ada istilah finansial/kode mata uang murni.
-    has_strict_finance_signal = bool(mentioned_pairs) or _has_term(q_low, FINANCE_DOMAIN_TERMS)
-    has_currency_or_pair = bool(mentioned_pairs or explicit_currencies)
     has_off_topic = _has_term(q_low, OFF_TOPIC_TERMS)
+    has_calendar_event_hit = (not has_off_topic) and _matches_known_calendar_event(q_low)
+    has_strict_finance_signal = (
+        bool(mentioned_pairs)
+        or _has_term(q_low, FINANCE_DOMAIN_TERMS)
+        or has_calendar_event_hit
+    )
+    has_currency_or_pair = bool(mentioned_pairs or explicit_currencies)
     has_generic_fin_request = any(phrase in q_low for phrase in GENERIC_FINNEWS_REQUESTS)
     has_finance_signal = has_strict_finance_signal or (has_currency_or_pair and not has_off_topic)
 
@@ -237,7 +274,7 @@ def analyze_user_query(query: str, currency_filter: str | None = None) -> dict[s
     elif wants_cause:
         question_style = "cause_analysis"
         retrieval_intent = "hybrid"
-    elif wants_calendar and not (wants_sentiment or wants_summary):
+    elif wants_calendar and (has_calendar_event_hit or not (wants_sentiment or wants_summary)):
         question_style = "calendar_focus"
         retrieval_intent = "calendar"
     elif wants_summary and not wants_sentiment:
@@ -585,34 +622,46 @@ def retrieve_rag_context(
                     " ORDER BY event_date DESC, "
                     "CASE LOWER(impact) WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END LIMIT ?"
                 )
+                params.append(max(top_k_events, 40))
             else:
+                # Ambil seluruh agenda mendatang minggu ini (biasanya <150 baris) agar indikator Medium/Low
+                # seperti Pending Home Sales atau SECO Forecasts tidak terpotong sebelum pencocokan judul
                 sql += (
                     " ORDER BY CASE LOWER(impact) WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, "
-                    "event_date ASC LIMIT ?"
+                    "event_date ASC"
                 )
-            params.append(max(top_k_events, 20))
 
             cur.execute(sql, tuple(params))
             raw_cal = [
                 _enrich_event_temporal_status(dict(r), now_utc) for r in cur.fetchall()
             ]
 
-            # Jika user menanyakan event kalender spesifik (misal "Core Retail Sales" atau "suku bunga BoE"),
-            # urutkan event yang judulnya paling cocok dengan kata kunci pertanyaan di paling atas!
+            # Jika user menanyakan event kalender spesifik (misal "Core Retail Sales", "Philly Fed", "SECO", atau "suku bunga BoE"),
+            # cocokkan judul secara presisi dan saring agar agenda negara lain tidak ikut menempel
             if raw_cal and search_terms:
-                def _ev_match_score(ev: dict[str, Any]) -> tuple[int, int, str]:
+                def _ev_hits(ev: dict[str, Any]) -> int:
                     ev_t = ev["title"].lower()
                     hits = sum(1 for t in search_terms if len(t) >= 3 and t in ev_t)
-                    # Cocokkan pertanyaan "suku bunga" dengan event rate bank sentral
                     if any(k in query.lower() for k in ("suku bunga", "bank rate", "policy rate", "refinancing")):
                         if any(k in ev_t for k in ("bank rate", "policy rate", "refinancing rate", "interest rate", "monetary policy")):
                             hits += 5
+                    return hits
+
+                scored_cal = []
+                for ev in raw_cal:
+                    h = _ev_hits(ev)
                     imp_rank = 1 if (ev.get("impact") or "").lower() == "high" else 2 if (ev.get("impact") or "").lower() == "medium" else 3
-                    return (-hits, imp_rank, ev["event_date"])
+                    scored_cal.append((h, imp_rank, ev["event_date"], ev))
 
-                raw_cal.sort(key=_ev_match_score)
-
-            matched_events = raw_cal[:top_k_events]
+                scored_cal.sort(key=lambda x: (-x[0], x[1], x[2]))
+                # Jika ada event yang cocok kuat dengan judul pertanyaan (hits >= 2), tampilkan hanya yang cocok (hits >= 1)
+                if scored_cal and scored_cal[0][0] >= 2:
+                    focused = [ev for h, _, _, ev in scored_cal if h >= 1]
+                    matched_events = focused[:top_k_events]
+                else:
+                    matched_events = [ev for _, _, _, ev in scored_cal[:top_k_events]]
+            else:
+                matched_events = raw_cal[:top_k_events]
 
             # Fallback agenda global HANYA jika user tidak menyebut mata uang spesifik
             if not matched_events and not explicit_currencies and q_info["wants_calendar"] and not wants_past:

@@ -372,7 +372,11 @@ def _build_calendar_only_response(user_query: str, retrieval: dict[str, Any]) ->
     other_events = [e for e in events if (e.get("impact") or "").lower() != "high"]
     all_released = all(e.get("status") == "released" for e in events)
     is_direct_lookup = any(
-        k in q_low for k in ("kapan", "jam berapa", "berapa forecast", "berapa perkiraan", "keputusan suku bunga")
+        k in q_low
+        for k in (
+            "kapan", "jam berapa", "berapa forecast", "berapa perkiraan",
+            "keputusan suku bunga", "perkiraan", "prediksi", "konsensus", "bentar lagi rilis",
+        )
     )
 
     lines: list[str] = []
@@ -490,9 +494,10 @@ def _build_dynamic_conclusion(
 
         if ev_detail:
             if any(c in explicit_currencies for c in ("XAU", "IDR")) and top_ev["country"] == "USD":
+                target_non_usd = "Emas (XAU/USD)" if "XAU" in explicit_currencies else "Rupiah Indonesia (IDR)"
                 return (
                     f"**Intisari Penyebab ({subject}):** {tone_line} "
-                    f"Untuk sesi berikutnya, rilis {ev_detail} menjadi katalis penentu — angka AS yang lebih kuat dari perkiraan cenderung mendorong USD dan menekan **{subject}**, "
+                    f"Untuk sesi berikutnya, rilis {ev_detail} menjadi katalis penentu — angka AS yang lebih kuat dari perkiraan cenderung mendorong USD dan menekan **{target_non_usd}**, "
                     f"sedangkan hasil lebih lemah dapat membuka ruang pemulihan."
                 )
             return (
