@@ -1,0 +1,22 @@
+# Python
+backend/.venv/
+backend/data/
+backend/.env
+**/__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-shm
+*.db-wal
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/image.png
+
+# Git / OS / Editor
+.git/
+.gitignore
+.DS_Store
+Thumbs.db
+*.log
